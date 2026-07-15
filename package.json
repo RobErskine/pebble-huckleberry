@@ -1,0 +1,36 @@
+{
+  "name": "huckleberry-pebble",
+  "author": "rob",
+  "version": "1.0.0",
+  "keywords": ["pebble-app"],
+  "private": true,
+  "dependencies": {
+    "pebble-clay": "^1.0.4"
+  },
+  "pebble": {
+    "displayName": "Huckleberry",
+    "uuid": "b7e4c1a9-2f83-4d6e-9a05-6c1f3b8e7d24",
+    "sdkVersion": "3",
+    "enableMultiJS": true,
+    "targetPlatforms": ["aplite", "basalt", "chalk", "diorite", "emery"],
+    "watchapp": {
+      "watchface": false
+    },
+    "capabilities": ["configurable"],
+    "messageKeys": [
+      "ACCESS_TOKEN",
+      "BASE_URL",
+      "CID",
+      "REQUEST_SUMMARY",
+      "CHILD",
+      "SUMMARY",
+      "LEFT",
+      "STATUS"
+    ],
+    "resources": {
+      "media": [
+        { "type": "bitmap", "name": "IMAGE_MENU_ICON", "file": "images/menu_icon.png", "menuIcon": true }
+      ]
+    }
+  }
+}
