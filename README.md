@@ -6,14 +6,16 @@ the last **diaper**, **feeding**, **sleep**, and **pump**, each with a live
 
 Inspired by the Huckleberry iOS "recent activity" widget, rebuilt for Pebble.
 
+**📲 [Download on the Pebble App Store](https://apps.repebble.com/7fd2ec0472eb43a589c03d7a)**
+
 > ⚠️ **Not affiliated with Huckleberry.** This is an unofficial, community-built
 > app. It is **not** affiliated with, endorsed by, sponsored by, or connected to
 > Huckleberry Labs, Inc. in any way. "Huckleberry" is a trademark of its
 > respective owner. Use at your own risk.
 
-<!-- Add a screenshot once captured from your watch:
-![Huckleberry for Pebble](docs/screenshot.png)
--->
+<p align="center">
+  <img src="emery_screenshot.png" alt="Huckleberry for Pebble — diaper, feeding, sleep, and pump cards" width="200">
+</p>
 
 ## Features
 
@@ -54,7 +56,10 @@ Huckleberry Dashboard Worker  ──uses──▶  huckleberry-js  ──▶  Hu
 1. A Huckleberry account with data.
 2. Access to a **Huckleberry Dashboard** deployment (the backend that runs
    `huckleberry-js`). Sign in there and **create an access token**.
-3. Install the app, open its **Settings** in the Pebble phone app, and paste:
+3. Install the app — from the
+   [Pebble App Store](https://apps.repebble.com/7fd2ec0472eb43a589c03d7a) or by
+   sideloading the `.pbw` — then open its **Settings** in the Pebble phone app
+   and paste:
    - **Access token** (required)
    - **Dashboard URL** (defaults to the hosted dashboard; change it if you
      self-host)
