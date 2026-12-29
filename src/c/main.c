@@ -1,6 +1,6 @@
 #include <pebble.h>
 
-// Huckleberry for Pebble — read-only v1. (v1.1.0)
+// Huckleberry for Pebble — read-only v1. (v1.2.0)
 // The phone (pkjs) fetches GET /api/latest and sends four summary cards plus a
 // set of "left" breakdown cards as compact pipe/newline strings. The watch
 // renders four colored cards (diaper / feed / sleep / pump) with a live
