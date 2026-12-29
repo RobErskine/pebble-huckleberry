@@ -1,6 +1,6 @@
 #include <pebble.h>
 
-// Huckleberry for Pebble — read-only v1. (v1.0.0)
+// Huckleberry for Pebble — read-only v1. (v1.1.0)
 // The phone (pkjs) fetches GET /api/latest and sends four summary cards plus a
 // set of "left" breakdown cards as compact pipe/newline strings. The watch
 // renders four colored cards (diaper / feed / sleep / pump) with a live
@@ -22,6 +22,7 @@
 // (each ~124B) rather than the full multi-card string. Left/breakdown cards are
 // not cached — they refresh on the fetch fired at launch.
 #define PK_CHILD      1
+#define PK_BLOCKED    2    // ST_AUTH / ST_NEED_CONFIG while access is blocked
 #define PK_CARD_BASE  10   // slot i uses PK_CARD_BASE + i
 
 // ---- Buffer budgets (aplite is RAM-tight) ---------------------------------
@@ -79,6 +80,7 @@ static Window *s_summary_window;
 static Window *s_detail_window;
 static MenuLayer *s_menu_layer;
 static Layer *s_detail_layer;
+static Layer *s_warning_layer;
 
 static char s_child[CHILD_LEN] = "";
 static Card s_cards[NUM_SLOTS];
@@ -86,7 +88,12 @@ static Card s_left[MAX_LEFT];
 static int  s_left_count = 0;
 static int  s_status = ST_LOADING;
 static bool s_have_data = false;
+// ST_AUTH or ST_NEED_CONFIG once the phone reports it, else 0. Unlike s_status it
+// survives ST_LOADING / ST_NET (and an app restart): only ST_OK clears it, so the
+// warning doesn't flicker on each poll and old cards never pass for current data.
+static int  s_blocked = 0;
 static int  s_detail_slot = 0;
+static time_t s_last_request = 0;
 
 static int s_screen_h = 168;
 
@@ -222,6 +229,48 @@ static void draw_icon(GContext *ctx, IconType icon, GRect r, GColor fg, GColor b
   graphics_context_set_stroke_width(ctx, 1);
 }
 
+// ---- Access warning (covers the whole screen while s_blocked) -------------
+static void draw_warning(Layer *layer, GContext *ctx) {
+  GRect b = layer_get_bounds(layer);
+  const char *title = s_blocked == ST_AUTH ? "Access code expired"
+                                           : "Access code needed";
+  const char *body = s_blocked == ST_AUTH
+      ? "Create a new one on the dashboard, then paste it in settings on your phone."
+      : "Create one on the dashboard, then paste it in settings on your phone.";
+  GFont title_font = fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD);
+  GFont body_font = fonts_get_system_font(FONT_KEY_GOTHIC_18);
+
+  // Solid red on color, inverted (black on white) on B&W, so it can't be
+  // mistaken for the normal black summary screen.
+  graphics_context_set_fill_color(ctx, PBL_IF_COLOR_ELSE(GColorDarkCandyAppleRed, GColorWhite));
+  graphics_fill_rect(ctx, b, 0, GCornerNone);
+  graphics_context_set_text_color(ctx, PBL_IF_COLOR_ELSE(GColorWhite, GColorBlack));
+
+  int x = PBL_IF_ROUND_ELSE(24, 8);
+  GRect box = GRect(x, 0, b.size.w - 2 * x, b.size.h);
+  int title_h = graphics_text_layout_get_content_size(
+      title, title_font, box, GTextOverflowModeWordWrap, GTextAlignmentCenter).h;
+  int body_h = graphics_text_layout_get_content_size(
+      body, body_font, box, GTextOverflowModeWordWrap, GTextAlignmentCenter).h;
+  int gap = 4;
+  int y = (b.size.h - title_h - gap - body_h) / 2 - 4;  // -4: Gothic's top padding
+
+  graphics_draw_text(ctx, title, title_font, GRect(x, y, box.size.w, title_h + 6),
+                     GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
+  graphics_draw_text(ctx, body, body_font,
+                     GRect(x, y + title_h + gap, box.size.w, body_h + 6),
+                     GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
+}
+
+static void set_blocked(int status) {
+  if (status != s_blocked) {
+    s_blocked = status;
+    if (status) persist_write_int(PK_BLOCKED, status);
+    else persist_delete(PK_BLOCKED);
+  }
+  if (s_warning_layer) layer_set_hidden(s_warning_layer, !s_blocked);
+}
+
 // ---- Summary MenuLayer callbacks ------------------------------------------
 static uint16_t menu_num_sections(MenuLayer *ml, void *ctx) { return 1; }
 
@@ -254,8 +303,6 @@ static void menu_draw_header(GContext *ctx, const Layer *cell_layer,
 
 static const char *status_message(void) {
   switch (s_status) {
-    case ST_NEED_CONFIG: return "Open settings and paste your access token.";
-    case ST_AUTH: return "Sign-in failed. Check your token in settings.";
     case ST_NET: return "Can't reach the dashboard. Retrying soon.";
     case ST_LOADING: return "Loading...";
     default: return "No data yet.";
@@ -326,31 +373,46 @@ static void menu_draw_row(GContext *ctx, const Layer *cell_layer,
   if (c->present) format_ago(c->ts, ago, sizeof ago);
   else snprintf(ago, sizeof ago, "No data yet");
 
+  // Short cards (every screen but emery) can't fit the detail line under the big
+  // font, so step the "time ago" line down a size when there are two lines.
+  bool has_detail = c->present && c->detail[0];
+  bool compact = has_detail && card.size.h < 46;
+  int top = card.origin.y;
+  if (compact) top += (card.size.h - 32) / 2;
+  else if (!has_detail) top += (card.size.h - 26) / 2 - 5;  // center the lone line
+
   // Big "time ago" line.
-  graphics_draw_text(ctx, ago, fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
-                     GRect(text_x, card.origin.y + 3, text_w, 26),
+  graphics_draw_text(ctx, ago,
+                     fonts_get_system_font(compact ? FONT_KEY_GOTHIC_18_BOLD
+                                                   : FONT_KEY_GOTHIC_24_BOLD),
+                     GRect(text_x, top + (compact ? -3 : 3), text_w, compact ? 20 : 26),
                      GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
 
   // Sub-detail line.
-  if (c->present && c->detail[0]) {
+  if (has_detail) {
     graphics_draw_text(ctx, c->detail, fonts_get_system_font(FONT_KEY_GOTHIC_14),
-                       GRect(text_x, card.origin.y + 28, text_w, 18),
+                       GRect(text_x, top + (compact ? 13 : 28), text_w, 18),
                        GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
   }
 }
 
 static void menu_select(MenuLayer *ml, MenuIndex *idx, void *ctx) {
-  if (!s_have_data) return;
+  if (!s_have_data || s_blocked) return;
   s_detail_slot = idx->row;
   window_stack_push(s_detail_window, true);
 }
 
 // ---- Detail window --------------------------------------------------------
 static void detail_update(Layer *layer, GContext *ctx) {
+  // Access can be lost while a card is open; warn here too. Back still works.
+  if (s_blocked) { draw_warning(layer, ctx); return; }
+
   GRect b = layer_get_bounds(layer);
   int x = 8 + RND_INSET;
   int w = b.size.w - 16 - 2 * RND_INSET;
-  int y = PBL_IF_ROUND_ELSE(24, 6);
+  int y = 6;
+  // Centered on round so lines near the top and bottom clear the curve.
+  const GTextAlignment align = PBL_IF_ROUND_ELSE(GTextAlignmentCenter, GTextAlignmentLeft);
 
   const Card *c = &s_cards[s_detail_slot];
   graphics_context_set_text_color(ctx, GColorWhite);
@@ -364,7 +426,7 @@ static void detail_update(Layer *layer, GContext *ctx) {
   graphics_draw_text(ctx, SLOTS[s_detail_slot].title,
                      fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
                      GRect(x, y, w, 30), GTextOverflowModeTrailingEllipsis,
-                     GTextAlignmentLeft, NULL);
+                     align, NULL);
   y += 32;
 
   char ago[24];
@@ -372,7 +434,7 @@ static void detail_update(Layer *layer, GContext *ctx) {
     format_ago(c->ts, ago, sizeof ago);
     graphics_draw_text(ctx, ago, fonts_get_system_font(FONT_KEY_GOTHIC_28_BOLD),
                        GRect(x, y, w, 34), GTextOverflowModeTrailingEllipsis,
-                       GTextAlignmentLeft, NULL);
+                       align, NULL);
     y += 36;
 
     if (c->at[0]) {
@@ -380,21 +442,23 @@ static void detail_update(Layer *layer, GContext *ctx) {
       snprintf(atline, sizeof atline, "at %s", c->at);
       graphics_draw_text(ctx, atline, fonts_get_system_font(FONT_KEY_GOTHIC_18),
                          GRect(x, y, w, 22), GTextOverflowModeTrailingEllipsis,
-                         GTextAlignmentLeft, NULL);
+                         align, NULL);
       y += 24;
     }
     if (c->detail[0]) {
       graphics_draw_text(ctx, c->detail, fonts_get_system_font(FONT_KEY_GOTHIC_18),
                          GRect(x, y, w, 44), GTextOverflowModeWordWrap,
-                         GTextAlignmentLeft, NULL);
-      y += 30;
+                         align, NULL);
+      y += graphics_text_layout_get_content_size(
+          c->detail, fonts_get_system_font(FONT_KEY_GOTHIC_18), GRect(x, y, w, 44),
+          GTextOverflowModeWordWrap, align).h + 8;
     }
 
-    // Breakdown from left cards whose key starts with "<slotkey>-".
+    // Earlier related events ("Last poo: 5h 2m ago"): left cards whose key starts with "<slotkey>-".
     const char *slotkey = s_cards[s_detail_slot].key;
     size_t klen = strlen(slotkey);
     bool drew_sep = false;
-    for (int i = 0; i < s_left_count && y < b.size.h - 18; i++) {
+    for (int i = 0; i < s_left_count && y < b.size.h - PBL_IF_ROUND_ELSE(36, 18); i++) {
       const Card *lc = &s_left[i];
       if (strncmp(lc->key, slotkey, klen) == 0 && lc->key[klen] == '-' && lc->present) {
         if (!drew_sep) {
@@ -403,11 +467,12 @@ static void detail_update(Layer *layer, GContext *ctx) {
           y += 8;
           drew_sep = true;
         }
-        char line[DETAIL_LEN + LABEL_LEN + 8];
-        snprintf(line, sizeof line, "%s: %s", lc->label, lc->detail);
+        char line[LABEL_LEN + sizeof ago + 2];
+        format_ago(lc->ts, ago, sizeof ago);
+        snprintf(line, sizeof line, "%s: %s", lc->label, ago);
         graphics_draw_text(ctx, line, fonts_get_system_font(FONT_KEY_GOTHIC_14),
                            GRect(x, y, w, 18), GTextOverflowModeTrailingEllipsis,
-                           GTextAlignmentLeft, NULL);
+                           align, NULL);
         y += 18;
       }
     }
@@ -415,7 +480,7 @@ static void detail_update(Layer *layer, GContext *ctx) {
     graphics_draw_text(ctx, "No data yet",
                        fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
                        GRect(x, y, w, 30), GTextOverflowModeTrailingEllipsis,
-                       GTextAlignmentLeft, NULL);
+                       align, NULL);
   }
 }
 
@@ -455,9 +520,16 @@ static void summary_window_load(Window *window) {
   });
   menu_layer_set_click_config_onto_window(s_menu_layer, window);
   layer_add_child(root, menu_layer_get_layer(s_menu_layer));
+
+  s_warning_layer = layer_create(b);
+  layer_set_update_proc(s_warning_layer, draw_warning);
+  layer_set_hidden(s_warning_layer, !s_blocked);
+  layer_add_child(root, s_warning_layer);
 }
 
 static void summary_window_unload(Window *window) {
+  layer_destroy(s_warning_layer);
+  s_warning_layer = NULL;
   menu_layer_destroy(s_menu_layer);
   s_menu_layer = NULL;
 }
@@ -465,6 +537,7 @@ static void summary_window_unload(Window *window) {
 // ---- Persistence ----------------------------------------------------------
 static void persist_load(void) {
   if (persist_exists(PK_CHILD)) persist_read_string(PK_CHILD, s_child, CHILD_LEN);
+  s_blocked = persist_read_int(PK_BLOCKED);  // 0 when unset
   for (int i = 0; i < NUM_SLOTS; i++) {
     int key = PK_CARD_BASE + i;
     if (persist_exists(key) && persist_get_size(key) == (int) sizeof(Card)) {
@@ -491,7 +564,14 @@ static void request_summary(void) {
 
 static void inbox_received(DictionaryIterator *it, void *ctx) {
   Tuple *t;
-  if ((t = dict_find(it, MESSAGE_KEY_STATUS))) s_status = t->value->int32;
+  if ((t = dict_find(it, MESSAGE_KEY_STATUS))) {
+    s_status = t->value->int32;
+    if (s_status == ST_AUTH || s_status == ST_NEED_CONFIG) set_blocked(s_status);
+    else if (s_status == ST_OK) set_blocked(0);
+    // First-time setup: any other status means a code has now been entered, and
+    // there are no old cards to hide, so show the normal loading/network message.
+    else if (s_blocked == ST_NEED_CONFIG && !s_have_data) set_blocked(0);
+  }
 
   if ((t = dict_find(it, MESSAGE_KEY_CHILD))) {
     strncpy(s_child, t->value->cstring, CHILD_LEN - 1);
@@ -521,6 +601,16 @@ static void tick_handler(struct tm *tick_time, TimeUnits units) {
   if (s_detail_layer) layer_mark_dirty(s_detail_layer);
 }
 
+// Fetch fresh data whenever the summary screen appears (app launch and
+// returning from a detail card), debounced so rapid navigation doesn't spam
+// the phone. This is what keeps "time ago" accurate every time you open the app.
+static void summary_window_appear(Window *window) {
+  time_t now = time(NULL);
+  if (s_last_request != 0 && now - s_last_request < 3) return;
+  s_last_request = now;
+  request_summary();
+}
+
 // ---- Lifecycle ------------------------------------------------------------
 static void init(void) {
   persist_load();
@@ -537,12 +627,13 @@ static void init(void) {
   s_summary_window = window_create();
   window_set_window_handlers(s_summary_window, (WindowHandlers) {
     .load = summary_window_load,
+    .appear = summary_window_appear,   // fetch fresh data on every open
     .unload = summary_window_unload,
   });
   window_stack_push(s_summary_window, true);
 
   tick_timer_service_subscribe(MINUTE_UNIT, tick_handler);
-  request_summary();
+  // summary_window_appear fires on the push above and issues the first fetch.
 }
 
 static void deinit(void) {

@@ -17,14 +17,18 @@ Inspired by the Huckleberry iOS "recent activity" widget, rebuilt for Pebble.
   <img src="emery_screenshot.png" alt="Huckleberry for Pebble — diaper, feeding, sleep, and pump cards" width="200">
 </p>
 
+> 🔑 **Access codes created before December 29, 2026 no longer work.** If the app
+> says "Access code expired", [create a new code](#get-an-access-code) and paste
+> it into the app's settings. See [Why old codes stopped working](#why-old-codes-stopped-working).
+
 ## Features
 
 - **Four activity cards** — diaper (🟡), feeding (🟠), sleep (🔵), and pump (🟣),
   each showing the last event and how long ago it happened.
 - **Live "time ago"** — computed on the watch from each event's timestamp, so it
   stays current between refreshes.
-- **Tap for detail** — a read-only breakdown per card (pee/poo, bottle vs.
-  breast, etc.).
+- **Tap for detail** — the latest event in full, plus how long ago the last poo,
+  pee, or bottle was when that was an earlier event.
 - **Works on every Pebble** — color and black & white, rectangular and round
   (aplite, basalt, chalk, diorite, emery).
 - **Read-only** — it mirrors what's already tracked in your Huckleberry account;
@@ -35,13 +39,13 @@ Inspired by the Huckleberry iOS "recent activity" widget, rebuilt for Pebble.
 Pebble's phone-side JavaScript can't talk to Huckleberry directly (Huckleberry
 uses Firebase/gRPC, which the Pebble JS sandbox can't run). So the app talks to a
 small **dashboard Worker** that wraps the [`huckleberry-js`](https://www.npmjs.com/package/huckleberry-js)
-library and exposes a simple, token-authenticated HTTP endpoint.
+library and exposes a simple HTTP endpoint, authenticated with an access code.
 
 ```
 Pebble watch (C)
    ⇅  AppMessage
 Phone (PebbleKit JS)
-   ⇅  HTTPS  GET /api/latest   (Authorization: Bearer <token>)
+   ⇅  HTTPS  GET /api/latest   (Authorization: Bearer <access code>)
 Huckleberry Dashboard Worker  ──uses──▶  huckleberry-js  ──▶  Huckleberry
 ```
 
@@ -55,17 +59,36 @@ Huckleberry Dashboard Worker  ──uses──▶  huckleberry-js  ──▶  Hu
 
 1. A Huckleberry account with data.
 2. Access to a **Huckleberry Dashboard** deployment (the backend that runs
-   `huckleberry-js`). Sign in there and **create an access token**.
+   `huckleberry-js`), and an [access code](#get-an-access-code) from it.
 3. Install the app — from the
    [Pebble App Store](https://apps.repebble.com/7fd2ec0472eb43a589c03d7a) or by
    sideloading the `.pbw` — then open its **Settings** in the Pebble phone app
    and paste:
-   - **Access token** (required)
+   - **Access code** (required)
    - **Dashboard URL** (defaults to the hosted dashboard; change it if you
      self-host)
-   - **Child ID** (optional — defaults to the child the token is bound to)
+   - **Child ID** (optional — defaults to the child the access code is bound to)
 
 Once saved, the four cards populate with your baby's latest activity.
+
+### Get an access code
+
+1. Sign in to the [dashboard](https://huckleberry-dashboard.bfmw-dev.workers.dev)
+   (or your own deployment).
+2. Open **Application access codes**.
+3. Choose **Generate access code**.
+4. Copy the code (it is shown only once), paste it into the app's **Settings** in
+   the Pebble phone app, and save.
+
+### Why old codes stopped working
+
+A bug in the hosted dashboard let any signed-in user see other users' access
+codes. An access code allows reading and logging a child's Huckleberry data. The
+bug is fixed, and on December 29, 2026 every existing code was revoked, so
+everyone needs to create a new one.
+
+When a code stops working, or none is set, the watch shows a full-screen message
+in place of the activity cards until a working code is saved.
 
 ## Build from source
 
@@ -94,7 +117,7 @@ Pillow).
 |------|---------|
 | `src/c/main.c` | Watch app — cards, live "time ago", detail view, persistence |
 | `src/pkjs/index.js` | Phone JS — fetches `/api/latest`, sends to the watch |
-| `src/pkjs/config.js` | Clay settings form (token, dashboard URL, child ID) |
+| `src/pkjs/config.js` | Clay settings form (access code, dashboard URL, child ID) |
 | `package.json` | App metadata, target platforms, message keys |
 | `generate_icon.py` | Regenerates the launcher + marketing icons |
 
@@ -102,7 +125,7 @@ Pillow).
 
 v1 is **read-only**. Logging entries from the watch (diaper with
 type/amount/color/consistency/rash, feeding, sleep, pump) is designed and ready
-to add once the dashboard exposes token-authenticated write routes.
+to add once the dashboard exposes write routes that accept an access code.
 
 ## Related projects
 
